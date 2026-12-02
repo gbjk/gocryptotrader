@@ -3198,7 +3198,7 @@ func TestFaultReportsConnectionsLostAndRestored(t *testing.T) {
 				Connector: func(ctx context.Context, conn Connection) error {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) {
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 					return subscription.List{{Channel: filter}}, nil
 				},
 				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
@@ -3280,7 +3280,7 @@ func TestTrafficTimeoutReportsConnectionsLostAndRestored(t *testing.T) {
 				Connector: func(ctx context.Context, conn Connection) error {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) {
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 					return subscription.List{{Channel: filter}}, nil
 				},
 				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
@@ -3337,7 +3337,7 @@ func TestRestoredCarriesCurrentSubscriptions(t *testing.T) {
 				Connector: func(ctx context.Context, conn Connection) error {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) {
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 					return subscription.List{{Channel: filter}}, nil
 				},
 				Subscriber:   subscribe,
@@ -3405,7 +3405,7 @@ func TestDeliberateConnectAndShutdownReportNothing(t *testing.T) {
 			Connector: func(ctx context.Context, conn Connection) error {
 				return conn.Dial(ctx, dialer, nil, nil)
 			},
-			GenerateSubscriptions: func() (subscription.List, error) {
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 				return subscription.List{{Channel: "deliberate"}}, nil
 			},
 			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
@@ -3515,7 +3515,7 @@ func TestOptionalConnectionNotReported(t *testing.T) {
 			Connector: func(ctx context.Context, conn Connection) error {
 				return conn.Dial(ctx, dialer, nil, nil)
 			},
-			GenerateSubscriptions: func() (subscription.List, error) {
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 				return subscription.List{{Channel: normalFilter}}, nil
 			},
 			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
