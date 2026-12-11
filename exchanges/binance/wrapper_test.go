@@ -10577,6 +10577,31 @@ func TestSetMarginType(t *testing.T) { //nolint:tparallel // the rejections, the
 	}
 }
 
+func TestSetMarginTypeAlreadySet(t *testing.T) {
+	replies := map[string]string{
+		"/fapi/v1/marginType": `{"code":-4046,"msg":"No need to change margin type."}`,
+		"/dapi/v1/marginType": `{"code":-4046,"msg":"No need to change margin type."}`,
+	}
+	ex := newRoutedTestExchange(t, replies)
+	for _, tc := range []struct {
+		a    asset.Item
+		pair currency.Pair
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT()},
+		{asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)},
+	} {
+		t.Run(tc.a.String(), func(t *testing.T) {
+			assert.NoErrorf(t, ex.SetMarginType(t.Context(), tc.a, tc.pair, margin.Isolated), "SetMarginType should not error when Binance reports %s already has the margin type", tc.a)
+		})
+	}
+
+	ex = newRoutedTestExchange(t, map[string]string{"/fapi/v1/marginType": `{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`})
+	err := ex.SetMarginType(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr, "SetMarginType must return a margin type change Binance refused for another reason")
+	assert.Equal(t, int64(-1001), apiErr.Code, "SetMarginType should return Binance's error")
+}
+
 func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
 	t.Parallel()
 	_, err := e.GetLeverage(t.Context(), asset.USDTMarginedFutures, currency.EMPTYPAIR, margin.Unset, order.UnknownSide)
