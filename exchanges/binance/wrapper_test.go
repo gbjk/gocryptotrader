@@ -10546,7 +10546,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 	})
 }
 
-func TestSetMarginType(t *testing.T) { //nolint:tparallel // the rejections, then the account's margin type changes, run in order
+func TestSetMarginType(t *testing.T) {
 	t.Parallel()
 	// The rejections run first, in order, so the SetMarginType calls below also check they leave nothing behind
 	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.Options} {
@@ -10557,6 +10557,51 @@ func TestSetMarginType(t *testing.T) { //nolint:tparallel // the rejections, the
 	}
 	err := e.SetMarginType(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.SpotIsolated)
 	require.ErrorIs(t, err, margin.ErrInvalidMarginType, "SetMarginType must reject an unsupported margin type")
+
+	for _, tc := range []struct {
+		name    string
+		a       asset.Item
+		pair    currency.Pair
+		path    string
+		reply   string
+		errCode int64
+	}{
+		{
+			name:  "usdt-margined symbol already has the margin type",
+			a:     asset.USDTMarginedFutures,
+			pair:  currency.NewBTCUSDT(),
+			path:  "/fapi/v1/marginType",
+			reply: `{"code":-4046,"msg":"No need to change margin type."}`,
+		},
+		{
+			name:  "coin-margined symbol already has the margin type",
+			a:     asset.CoinMarginedFutures,
+			pair:  currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter),
+			path:  "/dapi/v1/marginType",
+			reply: `{"code":-4046,"msg":"No need to change margin type."}`,
+		},
+		{
+			name:    "margin type change refused for another reason",
+			a:       asset.USDTMarginedFutures,
+			pair:    currency.NewBTCUSDT(),
+			path:    "/fapi/v1/marginType",
+			reply:   `{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`,
+			errCode: -1001,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newRoutedTestExchange(t, map[string]string{tc.path: tc.reply})
+			err := ex.SetMarginType(t.Context(), tc.a, tc.pair, margin.Isolated)
+			if tc.errCode == 0 {
+				assert.NoErrorf(t, err, "SetMarginType should not error when Binance reports %s already has the margin type", tc.a)
+				return
+			}
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "SetMarginType must return a margin type change Binance refused for another reason")
+			assert.Equal(t, tc.errCode, apiErr.Code, "SetMarginType should return Binance's error")
+		})
+	}
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -10575,31 +10620,6 @@ func TestSetMarginType(t *testing.T) { //nolint:tparallel // the rejections, the
 			assert.NoErrorf(t, e.SetMarginType(t.Context(), tc.a, assetToTradablePairMap[tc.a], tc.mt), "SetMarginType should not error for %s %s", tc.a, tc.mt)
 		})
 	}
-}
-
-func TestSetMarginTypeAlreadySet(t *testing.T) {
-	replies := map[string]string{
-		"/fapi/v1/marginType": `{"code":-4046,"msg":"No need to change margin type."}`,
-		"/dapi/v1/marginType": `{"code":-4046,"msg":"No need to change margin type."}`,
-	}
-	ex := newRoutedTestExchange(t, replies)
-	for _, tc := range []struct {
-		a    asset.Item
-		pair currency.Pair
-	}{
-		{asset.USDTMarginedFutures, currency.NewBTCUSDT()},
-		{asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)},
-	} {
-		t.Run(tc.a.String(), func(t *testing.T) {
-			assert.NoErrorf(t, ex.SetMarginType(t.Context(), tc.a, tc.pair, margin.Isolated), "SetMarginType should not error when Binance reports %s already has the margin type", tc.a)
-		})
-	}
-
-	ex = newRoutedTestExchange(t, map[string]string{"/fapi/v1/marginType": `{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`})
-	err := ex.SetMarginType(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated)
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr, "SetMarginType must return a margin type change Binance refused for another reason")
-	assert.Equal(t, int64(-1001), apiErr.Code, "SetMarginType should return Binance's error")
 }
 
 func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
