@@ -275,7 +275,7 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 		}
 		subAccount := accounts.NewSubAccount(asset.Options, "")
 		var relayErr error
-		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), codes, func(accepted map[*currency.Item]bool) error {
+		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), false, codes, func(accepted map[*currency.Item]bool) error {
 			for _, b := range resp.Balances {
 				if !accepted[b.MarginAsset.Item] {
 					continue

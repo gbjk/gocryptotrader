@@ -8424,7 +8424,7 @@ func TestStoreBalanceEvent(t *testing.T) {
 				asset.USDTMarginedFutures: {currency.BTC.Item: tc.btcPrevious, currency.ETH.Item: tc.ethPrevious},
 			}
 			var got map[*currency.Item]bool
-			err := ex.storeBalanceEvent(t.Context(), asset.USDTMarginedFutures, tc.event, []currency.Code{currency.BTC, currency.ETH}, func(accepted map[*currency.Item]bool) error {
+			err := ex.storeBalanceEvent(t.Context(), asset.USDTMarginedFutures, tc.event, false, []currency.Code{currency.BTC, currency.ETH}, func(accepted map[*currency.Item]bool) error {
 				got = accepted
 				if ex.balanceRefresh.storeMu.TryLock() {
 					ex.balanceRefresh.storeMu.Unlock()
@@ -8491,7 +8491,7 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ex.recordBalanceEvent(tc.a, tc.time, tc.codes...)
+			ex.recordBalanceEvent(tc.a, tc.time, false, tc.codes...)
 			assert.Equal(t, tc.times, ex.balanceEventTimes(tc.a), "each currency should keep its latest event time")
 			assert.Equal(t, tc.numbers, ex.balanceRefresh.eventNumbers[tc.a], "each currency the event reports should take its number")
 		})
@@ -8499,24 +8499,21 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 	assert.Equal(t, usdtMargined, ex.balanceEventTimes(asset.USDTMarginedFutures), "another asset's event should leave the first asset's times alone")
 	assert.Equal(t, usdtMarginedNumbers, ex.balanceRefresh.eventNumbers[asset.USDTMarginedFutures], "another asset's event should leave the first asset's numbers alone")
 	fundingTime := base.Add(2 * time.Millisecond)
-	ex.recordBalanceEventKind(asset.USDTMarginedFutures, fundingTime, true, currency.ETH)
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, fundingTime, true, currency.ETH)
 	ex.balanceRefresh.mu.Lock()
-	funding := maps.Clone(ex.balanceRefresh.fundingEvents[asset.USDTMarginedFutures])
 	nonFunding := maps.Clone(ex.balanceRefresh.nonFundingEventTimes[asset.USDTMarginedFutures])
 	ex.balanceRefresh.mu.Unlock()
 	assert.Equal(t, fundingTime, ex.balanceEventTimes(asset.USDTMarginedFutures)[currency.ETH.Item], "a funding event should advance the currency's latest event time")
 	assert.Equal(t, base.Add(time.Millisecond), nonFunding[currency.ETH.Item], "a funding event should leave the latest non-funding event time alone")
-	assert.True(t, funding[currency.ETH.Item], "the currency's latest event should be marked as a funding fee")
-	assert.False(t, funding[currency.BTC.Item], "another currency's event should not be marked as a funding fee")
 }
 
 func TestBalanceEventsRecorded(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	assert.Zero(t, ex.balanceEventsRecorded(), "no event should be counted before one is recorded")
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, time.UnixMilli(1791300000000), currency.USDT, currency.BNB)
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, time.UnixMilli(1791300000000), false, currency.USDT, currency.BNB)
 	assert.Equal(t, uint64(1), ex.balanceEventsRecorded(), "an event reporting two currencies should count once")
-	ex.recordBalanceEvent(asset.CoinMarginedFutures, time.UnixMilli(1791300000000), currency.BTC)
+	ex.recordBalanceEvent(asset.CoinMarginedFutures, time.UnixMilli(1791300000000), false, currency.BTC)
 	assert.Equal(t, uint64(2), ex.balanceEventsRecorded(), "each asset's events should count towards the one total")
 	// A poll reads the count while the user data streams record events
 	var wg sync.WaitGroup
@@ -8524,7 +8521,7 @@ func TestBalanceEventsRecorded(t *testing.T) {
 		wg.Go(func() {
 			var last uint64
 			for range 50 {
-				ex.recordBalanceEvent(asset.Options, time.UnixMilli(1791300000000), currency.USDT)
+				ex.recordBalanceEvent(asset.Options, time.UnixMilli(1791300000000), false, currency.USDT)
 				count := ex.balanceEventsRecorded()
 				assert.Greater(t, count, last, "the count should rise with each event recorded")
 				last = count
@@ -8911,7 +8908,7 @@ func TestKeepStreamedBalances(t *testing.T) {
 					}), "withBalanceStore must not error")
 					return subAccount, updated, behind
 				}
-				t.Run("accepts the stored wallet total and records the funding time", func(t *testing.T) {
+				t.Run("accepts the stored wallet total and keeps the snapshot's time", func(t *testing.T) {
 					t.Parallel()
 					ex := setup(t)
 					subAccount, updated, err := keep(ex, rest, snapshotTime, ex.balanceEventsRecorded())
@@ -8920,7 +8917,17 @@ func TestKeepStreamedBalances(t *testing.T) {
 					assert.Equal(t, rest.Total, got.Total, "the snapshot's wallet balance should be stored")
 					assert.Equal(t, rest.Free, got.Free, "the snapshot's available balance should be stored")
 					assert.Equal(t, rest.Hold, got.Hold, "the snapshot's held margin should be stored")
-					assert.Equal(t, fundingTime, updated[tc.code.Item], "the snapshot should take the funding fee's time")
+					assert.Equal(t, snapshotTime, updated[tc.code.Item], "the snapshot should keep its own time")
+				})
+				t.Run("refuses a snapshot without an update time when only a funding fee was recorded", func(t *testing.T) {
+					t.Parallel()
+					ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
+						assert.Fail(t, "no REST request should be made")
+					})
+					require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, fundingTime)), "the funding event must be processed")
+					subAccount, _, err := keep(ex, rest, time.Time{}, ex.balanceEventsRecorded())
+					require.ErrorIs(t, err, errBalancesBehindStream, "a snapshot without an update time must be refused even when only funding fees were recorded")
+					assert.Equal(t, storedBalance(t, ex, tc.a, tc.code), subAccount.Balances[tc.code], "the stream's stored balance should stand")
 				})
 				t.Run("refuses another wallet total", func(t *testing.T) {
 					t.Parallel()
@@ -8984,12 +8991,12 @@ func TestKeepStreamedBalances(t *testing.T) {
 					ex.balanceRefresh.mu.Lock()
 					recordedSnapshotTime := ex.balanceRefresh.currencySnapshotTimes[tc.a][tc.code.Item]
 					ex.balanceRefresh.mu.Unlock()
-					assert.Equal(t, fundingTime, recordedSnapshotTime, "the accepted snapshot should record the funding fee's time")
+					assert.Equal(t, snapshotTime, recordedSnapshotTime, "the accepted snapshot should record its own time")
 					olderSnapshot := rest
 					olderSnapshot.Free = 1
 					olderSnapshot.Hold = rest.Total - 1
 					olderAccount, err := accept(olderSnapshot, older)
-					require.ErrorIs(t, err, errBalancesBehindStream, "an older reply must not replace the accepted snapshot")
+					require.NoError(t, err, "an older reply must not be refused as behind the stream")
 					assertBalance(t, olderAccount.Balances[tc.code], rest, "the accepted snapshot should stand")
 					again, err := accept(rest, snapshotTime)
 					require.NoError(t, err, "the same snapshot read again must still be accepted")

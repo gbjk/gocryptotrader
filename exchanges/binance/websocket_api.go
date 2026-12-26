@@ -512,7 +512,7 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 		for i := range resp.Balances {
 			codes[i] = resp.Balances[i].Asset
 		}
-		e.recordBalanceEvent(a, updated, codes...)
+		e.recordBalanceEvent(a, updated, false, codes...)
 		for i := range resp.Balances {
 			free := resp.Balances[i].Free.Float64()
 			locked := resp.Balances[i].Locked.Float64()

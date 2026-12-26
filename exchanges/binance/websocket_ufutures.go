@@ -1578,7 +1578,7 @@ func (e *Exchange) processFuturesAccountUpdate(ctx context.Context, data []byte,
 		subAccount := accounts.NewSubAccount(a, "")
 		var relayErr error
 		isFundingFee := resp.UpdateData.EventReasonType == "FUNDING_FEE"
-		if err := e.storeBalanceEventKind(ctx, a, resp.TransactionTime.Time(), isFundingFee, codes, func(accepted map[*currency.Item]bool) error {
+		if err := e.storeBalanceEvent(ctx, a, resp.TransactionTime.Time(), isFundingFee, codes, func(accepted map[*currency.Item]bool) error {
 			for _, b := range resp.UpdateData.Balances {
 				if !accepted[b.Asset.Item] {
 					continue
@@ -1657,11 +1657,8 @@ type balanceRefresher struct {
 	recordedEvents uint64
 	eventNumbers   map[asset.Item]map[*currency.Item]uint64
 	// nonFundingEventTimes holds, by asset and currency, the transaction time of the latest stream event that was not
-	// a funding fee to report the currency's balance, which a snapshot including a later funding fee must not predate
+	// a funding fee to report the currency's balance
 	nonFundingEventTimes map[asset.Item]map[*currency.Item]time.Time
-	// fundingEvents marks, by asset and currency, whether the latest stream event to report the currency's balance was
-	// a funding fee
-	fundingEvents map[asset.Item]map[*currency.Item]bool
 	// snapshotTimes holds, by asset, the account update time of the latest REST snapshot stored for the configured
 	// account where Binance gives one for the whole account, which an older REST reply must not replace, and which a
 	// spot stream event, carrying an account update time of its own, must not predate
@@ -1669,14 +1666,9 @@ type balanceRefresher struct {
 	// currencySnapshotTimes holds, by asset and currency, the REST update time of the latest balance stored for the
 	// configured account by a poll or a refresh, which an older REST reply must not replace
 	currencySnapshotTimes map[asset.Item]map[*currency.Item]time.Time
-	// currencySnapshotReportedTimes holds, by asset and currency, the update time Binance reported for the latest
-	// balance stored for the configured account, which a snapshot accepted at a funding fee's time must not precede
-	currencySnapshotReportedTimes map[asset.Item]map[*currency.Item]time.Time
 	// snapshotAccount is the configured account whose snapshots snapshotTimes and currencySnapshotTimes record, as
 	// another account's snapshots do not order its own
 	snapshotAccount accounts.Credentials
-	// reportedSnapshotAccount is the configured account whose reported snapshot times currencySnapshotReportedTimes holds
-	reportedSnapshotAccount accounts.Credentials
 	// interval is the time between refreshes of an asset, balanceRefreshInterval when zero
 	interval time.Duration
 	// storeMu keeps a balance event from being stored while a REST snapshot is accepted, by a refresh or a poll, so a
@@ -1699,12 +1691,7 @@ func (e *Exchange) withBalanceStore(f func() error) error {
 // update times are not documented to keep, and an event older than a REST snapshot is followed on its connection by the
 // event of the later change the snapshot saw. Binance documents the USDⓈ-M and COIN-M user data streams as ordered by
 // transaction time on each connection, and the options stream is taken to be ordered the same way
-func (e *Exchange) storeBalanceEvent(ctx context.Context, a asset.Item, transactionTime time.Time, codes []currency.Code, store func(map[*currency.Item]bool) error) error {
-	return e.storeBalanceEventKind(ctx, a, transactionTime, false, codes, store)
-}
-
-// storeBalanceEventKind stores a user data stream balance event, recording whether it was a funding fee
-func (e *Exchange) storeBalanceEventKind(ctx context.Context, a asset.Item, transactionTime time.Time, isFundingFee bool, codes []currency.Code, store func(map[*currency.Item]bool) error) error {
+func (e *Exchange) storeBalanceEvent(ctx context.Context, a asset.Item, transactionTime time.Time, isFundingFee bool, codes []currency.Code, store func(map[*currency.Item]bool) error) error {
 	accepted := make(map[*currency.Item]bool, len(codes))
 	acceptedCodes := make([]currency.Code, 0, len(codes))
 	if err := e.withBalanceStore(func() error {
@@ -1720,7 +1707,7 @@ func (e *Exchange) storeBalanceEventKind(ctx context.Context, a asset.Item, tran
 		if len(accepted) == 0 {
 			return nil
 		}
-		e.recordBalanceEventKind(a, transactionTime, isFundingFee, acceptedCodes...)
+		e.recordBalanceEvent(a, transactionTime, isFundingFee, acceptedCodes...)
 		return store(accepted)
 	}); err != nil {
 		return err
@@ -1733,13 +1720,7 @@ func (e *Exchange) storeBalanceEventKind(ctx context.Context, a asset.Item, tran
 
 // recordBalanceEvent records when a user data stream balance event changed an asset's balances, which a REST snapshot
 // of them must not predate, and numbers it as the latest event of each of its currencies
-func (e *Exchange) recordBalanceEvent(a asset.Item, transactionTime time.Time, codes ...currency.Code) {
-	e.recordBalanceEventKind(a, transactionTime, false, codes...)
-}
-
-// recordBalanceEventKind records a balance event and whether it was a funding fee, keeping each currency's latest
-// event of another kind separately so a snapshot can include a funding fee without predating an earlier fill
-func (e *Exchange) recordBalanceEventKind(a asset.Item, transactionTime time.Time, isFundingFee bool, codes ...currency.Code) {
+func (e *Exchange) recordBalanceEvent(a asset.Item, transactionTime time.Time, isFundingFee bool, codes ...currency.Code) {
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1761,19 +1742,12 @@ func (e *Exchange) recordBalanceEventKind(a asset.Item, transactionTime time.Tim
 	if r.nonFundingEventTimes[a] == nil {
 		r.nonFundingEventTimes[a] = make(map[*currency.Item]time.Time)
 	}
-	if r.fundingEvents == nil {
-		r.fundingEvents = make(map[asset.Item]map[*currency.Item]bool)
-	}
-	if r.fundingEvents[a] == nil {
-		r.fundingEvents[a] = make(map[*currency.Item]bool)
-	}
 	r.recordedEvents++
 	for _, c := range codes {
 		if transactionTime.After(r.eventTimes[a][c.Item]) {
 			r.eventTimes[a][c.Item] = transactionTime
 		}
 		r.eventNumbers[a][c.Item] = r.recordedEvents
-		r.fundingEvents[a][c.Item] = isFundingFee
 		if !isFundingFee && transactionTime.After(r.nonFundingEventTimes[a][c.Item]) {
 			r.nonFundingEventTimes[a][c.Item] = transactionTime
 		}
@@ -1792,12 +1766,6 @@ func (e *Exchange) balanceEventsRecorded() uint64 {
 // replacing those of an account configured before it. Account-wide times also cover currencies omitted by a full
 // snapshot; refreshes pass only the currencies they stored.
 func (e *Exchange) recordBalanceSnapshot(ctx context.Context, a asset.Item, asOf time.Time, updated map[*currency.Item]time.Time) {
-	e.recordBalanceSnapshotTimes(ctx, a, asOf, updated, nil)
-}
-
-// recordBalanceSnapshotTimes records accepted snapshot times and, where given, the update times Binance reported for
-// them, which a snapshot accepted at a funding fee's time must not precede
-func (e *Exchange) recordBalanceSnapshotTimes(ctx context.Context, a asset.Item, asOf time.Time, updated, reported map[*currency.Item]time.Time) {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return
@@ -1818,43 +1786,18 @@ func (e *Exchange) recordBalanceSnapshotTimes(ctx context.Context, a asset.Item,
 	if asOf.After(r.snapshotTimes[a]) {
 		r.snapshotTimes[a] = asOf
 	}
-	if len(updated) > 0 {
-		if r.currencySnapshotTimes == nil {
-			r.currencySnapshotTimes = make(map[asset.Item]map[*currency.Item]time.Time)
-		}
-		if r.currencySnapshotTimes[a] == nil {
-			r.currencySnapshotTimes[a] = make(map[*currency.Item]time.Time)
-		}
-		for c, updateTime := range updated {
-			if updateTime.After(r.currencySnapshotTimes[a][c]) {
-				r.currencySnapshotTimes[a][c] = updateTime
-			}
-		}
-	}
-	if len(reported) > 0 {
-		r.recordReportedSnapshotTimes(creds, a, reported)
-	}
-}
-
-// recordReportedSnapshotTimes records the update times Binance reported for accepted snapshots of the account. The
-// caller holds r.mu
-func (r *balanceRefresher) recordReportedSnapshotTimes(creds *accounts.Credentials, a asset.Item, reported map[*currency.Item]time.Time) {
-	if creds == nil {
+	if len(updated) == 0 {
 		return
 	}
-	if r.reportedSnapshotAccount != *creds {
-		r.reportedSnapshotAccount = *creds
-		r.currencySnapshotReportedTimes = nil
+	if r.currencySnapshotTimes == nil {
+		r.currencySnapshotTimes = make(map[asset.Item]map[*currency.Item]time.Time)
 	}
-	if r.currencySnapshotReportedTimes == nil {
-		r.currencySnapshotReportedTimes = make(map[asset.Item]map[*currency.Item]time.Time)
+	if r.currencySnapshotTimes[a] == nil {
+		r.currencySnapshotTimes[a] = make(map[*currency.Item]time.Time)
 	}
-	if r.currencySnapshotReportedTimes[a] == nil {
-		r.currencySnapshotReportedTimes[a] = make(map[*currency.Item]time.Time)
-	}
-	for c, updateTime := range reported {
-		if updateTime.After(r.currencySnapshotReportedTimes[a][c]) {
-			r.currencySnapshotReportedTimes[a][c] = updateTime
+	for c, updateTime := range updated {
+		if updateTime.After(r.currencySnapshotTimes[a][c]) {
+			r.currencySnapshotTimes[a][c] = updateTime
 		}
 	}
 }
@@ -1878,15 +1821,6 @@ func (r *balanceRefresher) snapshotTimesOf(creds *accounts.Credentials, a asset.
 		return time.Time{}, nil
 	}
 	return r.snapshotTimes[a], maps.Clone(r.currencySnapshotTimes[a])
-}
-
-// reportedSnapshotTimesOf returns the update times Binance reported for the latest accepted snapshot of each currency,
-// none where they are another account's. The caller holds r.mu
-func (r *balanceRefresher) reportedSnapshotTimesOf(creds *accounts.Credentials, a asset.Item) map[*currency.Item]time.Time {
-	if creds == nil || *creds != r.reportedSnapshotAccount {
-		return nil
-	}
-	return maps.Clone(r.currencySnapshotReportedTimes[a])
 }
 
 // balanceEventTimes returns the transaction time of the latest user data stream event to report each of an asset's
@@ -1988,14 +1922,12 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 // refreshAvailableBalances stores the available balances and margin held that REST reports for an asset, for each
 // currency nothing has stored since the request: a balance an event or a REST poll stored after it is newer. The user
 // data stream reports each wallet balance as it changes, so a currency REST reports as last updated before the latest
-// event to report it, or without an update time, is skipped as predating that event, unless the latest event is a
-// funding fee whose wallet total the snapshot matches with an update time not before the currency's latest event of
-// another kind. REST's available balance is only stored beside the wallet balance REST reports with it: a snapshot that
-// disagrees predates an event, or an event still on its way will start another refresh. A currency without a balance
-// takes REST's. It reports whether a currency the stream reported was skipped as predating its event or for disagreeing,
-// so that REST is asked again. The snapshot is accepted, and the balances stored from it relayed, under the balance
-// store lock, so that relays keep the order of the stores. The balances are stored for the credentials the refresh
-// starts with, which sign its request
+// event to report it, or without an update time, is skipped as predating that event, and REST's available balance is
+// only stored beside the wallet balance REST reports with it: a snapshot that disagrees predates an event, or an event
+// still on its way will start another refresh. A currency without a balance takes REST's. It reports whether a currency
+// the stream reported was skipped as predating its event or for disagreeing, so that REST is asked again. The snapshot
+// is accepted, and the balances stored from it relayed, under the balance store lock, so that relays keep the order of
+// the stores. The balances are stored for the credentials the refresh starts with, which sign its request
 func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (lagging bool, err error) {
 	// Without usable credentials ctx is kept, for accountBalances to refuse the asset or report the credentials
 	ctx, _, _ = e.pinCredentials(ctx)
@@ -2012,26 +1944,25 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 		r := &e.balanceRefresh
 		r.mu.Lock()
 		eventTimes := maps.Clone(r.eventTimes[a])
-		fundingEvents := maps.Clone(r.fundingEvents[a])
 		nonFundingTimes := maps.Clone(r.nonFundingEventTimes[a])
 		snapshotTime, snapshotTimes := r.snapshotTimesOf(creds, a)
-		reportedTimes := r.reportedSnapshotTimesOf(creds, a)
 		r.mu.Unlock()
 		// The event and snapshot times are the configured account's, whose user data streams report them, so another
 		// account's refresh is not judged against them
 		if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-			eventTimes, fundingEvents, nonFundingTimes, snapshotTimes, reportedTimes, snapshotTime = nil, nil, nil, nil, nil, time.Time{}
+			eventTimes, nonFundingTimes, snapshotTimes, snapshotTime = nil, nil, nil, time.Time{}
 		}
 		accepted := make(map[*currency.Item]time.Time)
-		acceptedReported := make(map[*currency.Item]time.Time)
 		refreshed := accounts.NewSubAccount(a, "")
 		var errs error
 		for c, fetched := range subAccount.Balances {
 			eventTime, streamed := eventTimes[c.Item]
-			reportedTime := updated[c.Item]
-			if streamed && fundingEvents[c.Item] {
-				if stored, err := e.Accounts.GetBalance("", creds, a, c); err == nil {
-					updated[c.Item] = fundingSnapshotTime(reportedTime, fetched.Total, stored.Total, true, true, eventTime, nonFundingTimes[c.Item], reportedTimes[c.Item])
+			if streamed && !updated[c.Item].IsZero() {
+				if stored, err := e.Accounts.GetBalance("", creds, a, c); err == nil && stored.Total == fetched.Total && !stored.UpdatedAt.After(requested) {
+					// A funding fee takes no margin, so a snapshot with the stored wallet total is current with it when
+					// its own update time is not before the currency's latest event of another kind, which still guards
+					// a fill's margin.
+					eventTime = nonFundingTimes[c.Item]
 				}
 			}
 			if streamed && updated[c.Item].Before(eventTime) {
@@ -2059,12 +1990,11 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 			})
 			if err == nil && saved {
 				accepted[c.Item] = updated[c.Item]
-				acceptedReported[c.Item] = reportedTime
 				refreshed.Balances.Set(c, balance)
 			}
 			errs = common.AppendError(errs, err)
 		}
-		e.recordBalanceSnapshotTimes(ctx, a, time.Time{}, accepted, acceptedReported)
+		e.recordBalanceSnapshot(ctx, a, time.Time{}, accepted)
 		if len(refreshed.Balances) > 0 {
 			if err := e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{refreshed}); err != nil {
 				log.Errorf(log.WebsocketMgr, "%s %s balance refresh: %v", e.Name, a, err)
@@ -2075,29 +2005,13 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 	return lagging, err
 }
 
-// fundingSnapshotTime returns the time a REST snapshot of a currency's balance counts as updated at. A funding fee can
-// leave REST's update time before the fee while its wallet total includes it, so a snapshot whose wallet total matches
-// the stored one and whose update time is not before the currency's latest event of another kind counts as updated at
-// the fee's time. A snapshot older than one already accepted keeps its own update time.
-func fundingSnapshotTime(updateTime time.Time, snapshotTotal, storedTotal float64, stored, isFundingFee bool, eventTime, nonFundingEventTime, reportedSnapshotTime time.Time) time.Time {
-	if updateTime.IsZero() || !isFundingFee || !stored || snapshotTotal != storedTotal {
-		return updateTime
-	}
-	if updateTime.Before(nonFundingEventTime) || updateTime.Before(reportedSnapshotTime) || !updateTime.Before(eventTime) {
-		return updateTime
-	}
-	return eventTime
-}
-
 // balanceTimeFormat shows the milliseconds Binance orders balance updates by
 const balanceTimeFormat = "2006-01-02T15:04:05.000Z07:00"
 
 // keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the configured account
 // where a stream event or a later REST snapshot is newer, or where the snapshot shows a currency at its latest event's
-// time with another wallet balance or with an event recorded since the request. A snapshot whose wallet total matches
-// the stored one and whose update time is not before the currency's latest event of another kind counts as showing the
-// latest event when that event is a funding fee. A currency the snapshot leaves out keeps its stored balance while its
-// latest event is newer than every time the snapshot shows.
+// time with another wallet balance or with an event recorded since the request. A currency the snapshot leaves out
+// keeps its stored balance while its latest event is newer than every time the snapshot shows.
 // It returns errBalancesBehindStream, with each out of date currency's update times and wallet balances, if the snapshot
 // is out of date.
 // The caller holds the balance store lock until the snapshot is stored
@@ -2117,50 +2031,50 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		latestTimes = make(map[*currency.Item]time.Time)
 	}
 	snapshotTime, currencyTimes := r.snapshotTimesOf(creds, a)
-	reportedTimes := r.reportedSnapshotTimesOf(creds, a)
+	eventNumbers := maps.Clone(r.eventNumbers[a])
+	nonFundingTimes := maps.Clone(r.nonFundingEventTimes[a])
+	r.mu.Unlock()
+	// A funding fee takes no margin, so a snapshot with the stored wallet total is current with it when its own update
+	// time is not before the currency's latest event of another kind, which still guards a fill's margin.
+	for c, snapshot := range subAccount.Balances {
+		eventTime, streamed := eventTimes[c.Item]
+		if !streamed || updated[c.Item].IsZero() || eventNumbers[c.Item] > eventsBefore {
+			continue
+		}
+		nonFundingTime := nonFundingTimes[c.Item]
+		if !nonFundingTime.Before(eventTime) {
+			continue
+		}
+		stored, err := e.Accounts.GetBalance("", creds, a, c)
+		if err != nil || stored.Total != snapshot.Total {
+			continue
+		}
+		eventTimes[c.Item] = nonFundingTime
+		latestTimes[c.Item] = nonFundingTime
+	}
 	for c, updateTime := range currencyTimes {
 		if updateTime.After(latestTimes[c]) {
 			latestTimes[c] = updateTime
 		}
 	}
-	eventNumbers := maps.Clone(r.eventNumbers[a])
-	fundingEvents := maps.Clone(r.fundingEvents[a])
-	nonFundingTimes := maps.Clone(r.nonFundingEventTimes[a])
-	r.mu.Unlock()
 	newest := asOf
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
-	promoted := make(map[*currency.Item]time.Time)
-	acceptedReported := make(map[*currency.Item]time.Time)
 	var behind error
 	for c, snapshot := range subAccount.Balances {
 		reported[c.Item] = c
 		if snapshotTime.After(latestTimes[c.Item]) {
 			latestTimes[c.Item] = snapshotTime
 		}
-		eventTime, streamed := eventTimes[c.Item]
-		reportedTime := updated[c.Item]
-		var stored accounts.Balance
-		var storedErr error
-		var storedFetched bool
-		if streamed && fundingEvents[c.Item] {
-			stored, storedErr = e.Accounts.GetBalance("", creds, a, c)
-			storedFetched = true
-			updated[c.Item] = fundingSnapshotTime(reportedTime, snapshot.Total, stored.Total, storedErr == nil, true, eventTime, nonFundingTimes[c.Item], reportedTimes[c.Item])
-			if !updated[c.Item].Equal(reportedTime) {
-				promoted[c.Item] = reportedTime
-			}
-		}
 		if updated[c.Item].After(newest) {
 			newest = updated[c.Item]
 		}
+		eventTime, streamed := eventTimes[c.Item]
 		if !streamed || updated[c.Item].After(eventTime) {
 			continue
 		}
 		duringRequest := eventNumbers[c.Item] > eventsBefore
-		if !storedFetched {
-			stored, storedErr = e.Accounts.GetBalance("", creds, a, c)
-		}
-		if updated[c.Item].Before(eventTime) || duringRequest || (storedErr == nil && stored.Total != snapshot.Total) {
+		stored, err := e.Accounts.GetBalance("", creds, a, c)
+		if updated[c.Item].Before(eventTime) || duringRequest || (err == nil && stored.Total != snapshot.Total) {
 			behind = common.AppendError(behind, fmt.Errorf("%w: %s %s snapshot has %v at %s, stream has %v at %s, event during request: %t",
 				errBalancesBehindStream, a, c, snapshot.Total, updated[c.Item].UTC().Format(balanceTimeFormat), stored.Total, eventTime.UTC().Format(balanceTimeFormat), duringRequest))
 		}
@@ -2188,9 +2102,6 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		}
 		switch {
 		case ok && !updated[item].Before(latestTime):
-			if reportedTime, isPromoted := promoted[item]; isPromoted {
-				acceptedReported[item] = reportedTime
-			}
 			continue
 		case !ok && !latestTime.After(newest):
 			// The snapshot removes the currency, so its newest update time is recorded for the currency too, and an
@@ -2203,11 +2114,6 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		} else if errors.Is(err, accounts.ErrNoBalances) {
 			delete(subAccount.Balances, c)
 		}
-	}
-	if len(acceptedReported) > 0 {
-		r.mu.Lock()
-		r.recordReportedSnapshotTimes(creds, a, acceptedReported)
-		r.mu.Unlock()
 	}
 	return behind
 }

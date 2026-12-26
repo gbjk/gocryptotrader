@@ -3250,7 +3250,7 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 			eventsBefore := ex.balanceEventsRecorded()
 			var streamed accounts.Balance
 			if tc.unstored {
-				ex.recordBalanceEvent(asset.Spot, eventTime, currency.BTC)
+				ex.recordBalanceEvent(asset.Spot, eventTime, false, currency.BTC)
 			} else {
 				require.NoError(t, ex.processAccountPosition(t.Context(), asset.Spot, event), "processAccountPosition must not error")
 				streamed = storedBalance(t, ex, asset.Spot, currency.BTC)
