@@ -8751,7 +8751,13 @@ func balanceReply(tc *balanceEvent, total, free float64, updateTime int64) strin
 
 // futuresBalanceEventAt returns a balance event for a derivatives product with the given reason and transaction time
 func futuresBalanceEventAt(tc *balanceEvent, reason string, walletBalance float64, at time.Time) []byte {
-	event := strings.Replace(string(tc.walletEvent(walletBalance)), `"m":"ORDER"`, `"m":"`+reason+`"`, 1)
+	return futuresBalanceEventForCodeAt(tc, tc.code, reason, walletBalance, at)
+}
+
+// futuresBalanceEventForCodeAt returns a balance event for a derivatives product reporting the given currency
+func futuresBalanceEventForCodeAt(tc *balanceEvent, code currency.Code, reason string, walletBalance float64, at time.Time) []byte {
+	event := strings.Replace(string(tc.walletEvent(walletBalance)), `"a":"`+tc.code.String()+`"`, `"a":"`+code.String()+`"`, 1)
+	event = strings.Replace(event, `"m":"ORDER"`, `"m":"`+reason+`"`, 1)
 	event = strings.ReplaceAll(event, "1791300000000", strconv.FormatInt(at.UnixMilli(), 10))
 	event = strings.ReplaceAll(event, "1791300000001", strconv.FormatInt(at.Add(time.Millisecond).UnixMilli(), 10))
 	return []byte(event)
@@ -8952,6 +8958,19 @@ func TestKeepStreamedBalances(t *testing.T) {
 					_, _, err := keep(ex, rest, snapshotTime, eventsBefore)
 					require.ErrorIs(t, err, errBalancesBehindStream, "a funding fee recorded during the request must still retry")
 					assert.ErrorContains(t, err, "event during request: true", "the error should report the event recorded during the request")
+				})
+				t.Run("keeps an omitted currency whose event falls before the funding fee", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventForCodeAt(tc, tc.restOnly, "ORDER", tc.restOnlyTotal, base.Add(-500*time.Millisecond))), "the omitted currency's event must be processed")
+					want := storedBalance(t, ex, tc.a, tc.restOnly)
+					subAccount, _, err := keep(ex, rest, snapshotTime, ex.balanceEventsRecorded())
+					require.NoError(t, err, "the snapshot must be accepted")
+					got, ok := subAccount.Balances[tc.restOnly]
+					require.True(t, ok, "the snapshot must keep the omitted currency")
+					assert.Equal(t, want.Total, got.Total, "the omitted currency should keep its wallet balance")
+					assert.Equal(t, want.Free, got.Free, "the omitted currency should keep its free balance")
+					assert.Equal(t, want.Hold, got.Hold, "the omitted currency should keep its held margin")
 				})
 				t.Run("older reply keeps the accepted snapshot and the same reply is accepted again", func(t *testing.T) {
 					t.Parallel()
