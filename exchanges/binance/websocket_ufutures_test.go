@@ -8678,7 +8678,8 @@ func TestKeepStreamedBalances(t *testing.T) {
 		subAccount := accounts.NewSubAccount(event.a, "")
 		subAccount.Balances.Set(event.code, rest)
 		snapshot := maps.Clone(subAccount.Balances)
-		ex.keepStreamedBalances(t.Context(), event.a, subAccount, map[*currency.Item]time.Time{event.code.Item: eventTime.Add(-time.Second)}, time.Time{}, ex.balanceEventsRecorded())
+		err := ex.keepStreamedBalances(t.Context(), event.a, subAccount, map[*currency.Item]time.Time{event.code.Item: eventTime.Add(-time.Second)}, time.Time{}, ex.balanceEventsRecorded())
+		require.NoError(t, err, "keepStreamedBalances must not report a snapshot behind another account's stream")
 		assert.Equal(t, snapshot, subAccount.Balances, "a snapshot should not be judged against an earlier configured account's snapshot times")
 	})
 	for _, tc := range []struct {
@@ -8744,12 +8745,19 @@ func TestKeepStreamedBalances(t *testing.T) {
 				subAccount.Balances.Set(event.restOnly, accounts.Balance{Total: event.restOnlyTotal, Free: event.restOnlyTotal})
 				updated[event.restOnly.Item] = tc.shown
 			}
-			var behind bool
+			var behind error
 			require.NoError(t, ex.withBalanceStore(func() error {
 				behind = ex.keepStreamedBalances(t.Context(), event.a, subAccount, updated, asOf, eventsBefore)
 				return nil
 			}), "withBalanceStore must not error")
-			assert.Equal(t, tc.behind, behind, "the snapshot should report whether it is behind the stream")
+			if tc.behind {
+				require.ErrorIs(t, behind, errBalancesBehindStream, "a snapshot behind the stream must report it")
+				assert.EqualError(t, behind, fmt.Sprintf("%s: %s %s snapshot has %v at %s, stream has %v at %s, event during request: %t",
+					errBalancesBehindStream, event.a, event.code, rest.Total, tc.shown.UTC().Format(balanceTimeFormat),
+					event.eventTotal, eventTime.UTC().Format(balanceTimeFormat), tc.sinceRequest), "the error should carry the update times and wallet balances compared")
+			} else {
+				assert.NoError(t, behind, "a snapshot that has caught up should not report an error")
+			}
 			got, ok := subAccount.Balances[event.code]
 			switch {
 			case tc.kept:

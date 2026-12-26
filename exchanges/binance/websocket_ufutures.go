@@ -1980,21 +1980,25 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 	return lagging, err
 }
 
+// balanceTimeFormat shows the milliseconds Binance orders balance updates by
+const balanceTimeFormat = "2006-01-02T15:04:05.000Z07:00"
+
 // keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the configured account
 // where a stream event or a later REST snapshot is newer, or where the snapshot shows a currency at its latest event's
 // time with another wallet balance or with an event recorded since the request. A currency the snapshot leaves out
 // keeps its stored balance while its latest event is newer than every time the snapshot shows.
-// It returns whether the balances are out of date.
+// It returns errBalancesBehindStream, with each out of date currency's update times and wallet balances, if the snapshot
+// is out of date.
 // The caller holds the balance store lock until the snapshot is stored
-func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) bool {
+func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) error {
 	eventTimes := e.balanceEventTimes(a)
 	latestTimes := maps.Clone(eventTimes)
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
-		return false
+		return nil //nolint:nilerr // Without credentials there is no account whose stream the snapshot could be behind
 	}
 	if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-		return false
+		return nil
 	}
 	r := &e.balanceRefresh
 	r.mu.Lock()
@@ -2011,8 +2015,8 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 	r.mu.Unlock()
 	newest := asOf
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
-	var behind bool
-	for c := range subAccount.Balances {
+	var behind error
+	for c, snapshot := range subAccount.Balances {
 		reported[c.Item] = c
 		if snapshotTime.After(latestTimes[c.Item]) {
 			latestTimes[c.Item] = snapshotTime
@@ -2020,8 +2024,15 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		if updated[c.Item].After(newest) {
 			newest = updated[c.Item]
 		}
-		if eventTime, streamed := eventTimes[c.Item]; streamed && (updated[c.Item].Before(eventTime) || (updated[c.Item].Equal(eventTime) && eventNumbers[c.Item] > eventsBefore)) {
-			behind = true
+		eventTime, streamed := eventTimes[c.Item]
+		if !streamed || updated[c.Item].After(eventTime) {
+			continue
+		}
+		duringRequest := eventNumbers[c.Item] > eventsBefore
+		stored, err := e.Accounts.GetBalance("", creds, a, c)
+		if updated[c.Item].Before(eventTime) || duringRequest || (err == nil && stored.Total != snapshot.Total) {
+			behind = common.AppendError(behind, fmt.Errorf("%w: %s %s snapshot has %v at %s, stream has %v at %s, event during request: %t",
+				errBalancesBehindStream, a, c, snapshot.Total, updated[c.Item].UTC().Format(balanceTimeFormat), stored.Total, eventTime.UTC().Format(balanceTimeFormat), duringRequest))
 		}
 	}
 	for item, latestTime := range latestTimes {
@@ -2041,7 +2052,6 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 				}
 				if ok && stored.Total != subAccount.Balances[c].Total {
 					subAccount.Balances.Set(c, stored)
-					behind = true
 					continue
 				}
 			}

@@ -755,6 +755,7 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 // and stores the balances for that account
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
 	interval := cmp.Or(e.balanceRefresh.interval, balanceRefreshInterval)
+	var behind error
 	for attempt := range balanceRefreshAttempts {
 		if attempt > 0 {
 			select {
@@ -773,7 +774,6 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 			return nil, err
 		}
 		subAccts := accounts.SubAccounts{subAccount}
-		var behind bool
 		err = e.withBalanceStore(func() error {
 			if assetType != asset.Spot {
 				behind = e.keepStreamedBalances(attemptCtx, assetType, subAccount, updated, asOf, eventsBefore)
@@ -795,11 +795,11 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 		if err != nil {
 			return subAccts, err
 		}
-		if !behind {
+		if behind == nil {
 			return subAccts, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: %s", errBalancesBehindStream, assetType)
+	return nil, behind
 }
 
 // accountBalances fetches an asset's balances over REST, with the time Binance last updated each currency's balance
