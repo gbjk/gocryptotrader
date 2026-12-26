@@ -6575,6 +6575,63 @@ func TestRefreshAvailableBalances(t *testing.T) {
 			assert.InDelta(t, tc.restTotal-tc.restFree, stored.Hold, 1e-9, "the refresh should keep the margin held the last snapshot reported")
 		})
 	}
+	t.Run("accepts a snapshot before a funding fee", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					_, err := w.Write([]byte(balanceReply(tc, tc.restTotal, tc.restFree, base.Add(-time.Second).UnixMilli())))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "ORDER", tc.restTotal-1, base.Add(-3*time.Second))), "the non-funding event must be processed")
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, base)), "the funding event must be processed")
+				lagging, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+				require.NoError(t, err, "refreshAvailableBalances must not error")
+				assert.False(t, lagging, "a snapshot with the stored wallet total updated after the last non-funding event should not be lagging")
+				got := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, tc.restTotal, got.Total, "the refresh should keep the wallet balance the stream reported")
+				assert.InDelta(t, tc.restFree, got.Free, 1e-9, "the refresh should store the available balance REST reports")
+				assert.InDelta(t, tc.restTotal-tc.restFree, got.Hold, 1e-9, "the refresh should store the margin REST reports held")
+			})
+		}
+	})
+	t.Run("refuses a snapshot before a non-funding event followed by a funding fee", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					_, err := w.Write([]byte(balanceReply(tc, tc.restTotal, tc.restFree, base.Add(-3500*time.Millisecond).UnixMilli())))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "ORDER", tc.restTotal-1, base.Add(-3*time.Second))), "the non-funding event must be processed")
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, base)), "the funding event must be processed")
+				lagging, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+				require.NoError(t, err, "refreshAvailableBalances must not error")
+				assert.True(t, lagging, "a snapshot predating the last non-funding event should ask REST again")
+				got := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, tc.restTotal, got.Total, "the refresh should keep the wallet balance the stream reported")
+				assert.InDelta(t, tc.restTotal, got.Free, 1e-9, "a snapshot predating the non-funding event should not replace the available balance")
+			})
+		}
+	})
 	t.Run("other account", func(t *testing.T) {
 		t.Parallel()
 		// The event and snapshot times are the configured account's, so another account's refresh stores what REST reports
@@ -7483,6 +7540,35 @@ func TestUpdateAccountBalancesKeepsLaterStreamedBalance(t *testing.T) {
 			assert.Equal(t, tc.restTotal+1, storedBalance(t, ex, tc.a, tc.code).Total, "the later stream event's balance should stand")
 		})
 	}
+	t.Run("accepts a snapshot before a funding fee", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					_, err := w.Write([]byte(balanceReply(tc, tc.restTotal, tc.restFree, base.Add(-time.Second).UnixMilli())))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = time.Millisecond
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "ORDER", tc.restTotal-1, base.Add(-3*time.Second))), "the non-funding event must be processed")
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, base)), "the funding event must be processed")
+				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "UpdateAccountBalances must accept a snapshot with the stored wallet total updated after the last non-funding event")
+				got := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, tc.restTotal, got.Total, "UpdateAccountBalances should keep the wallet balance the stream reported")
+				assert.InDelta(t, tc.restFree, got.Free, 1e-9, "UpdateAccountBalances should store the available balance REST reports")
+				assert.InDelta(t, tc.restTotal-tc.restFree, got.Hold, 1e-9, "UpdateAccountBalances should store the margin REST reports held")
+			})
+		}
+	})
 }
 
 func TestBalanceStoresHoldTheStoreLock(t *testing.T) {
@@ -8412,6 +8498,16 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 	}
 	assert.Equal(t, usdtMargined, ex.balanceEventTimes(asset.USDTMarginedFutures), "another asset's event should leave the first asset's times alone")
 	assert.Equal(t, usdtMarginedNumbers, ex.balanceRefresh.eventNumbers[asset.USDTMarginedFutures], "another asset's event should leave the first asset's numbers alone")
+	fundingTime := base.Add(2 * time.Millisecond)
+	ex.recordBalanceEventKind(asset.USDTMarginedFutures, fundingTime, true, currency.ETH)
+	ex.balanceRefresh.mu.Lock()
+	funding := maps.Clone(ex.balanceRefresh.fundingEvents[asset.USDTMarginedFutures])
+	nonFunding := maps.Clone(ex.balanceRefresh.nonFundingEventTimes[asset.USDTMarginedFutures])
+	ex.balanceRefresh.mu.Unlock()
+	assert.Equal(t, fundingTime, ex.balanceEventTimes(asset.USDTMarginedFutures)[currency.ETH.Item], "a funding event should advance the currency's latest event time")
+	assert.Equal(t, base.Add(time.Millisecond), nonFunding[currency.ETH.Item], "a funding event should leave the latest non-funding event time alone")
+	assert.True(t, funding[currency.ETH.Item], "the currency's latest event should be marked as a funding fee")
+	assert.False(t, funding[currency.BTC.Item], "another currency's event should not be marked as a funding fee")
 }
 
 func TestBalanceEventsRecorded(t *testing.T) {
@@ -8656,6 +8752,14 @@ func balanceReply(tc *balanceEvent, total, free float64, updateTime int64) strin
 	}
 }
 
+// futuresBalanceEventAt returns a balance event for a derivatives product with the given reason and transaction time
+func futuresBalanceEventAt(tc *balanceEvent, reason string, walletBalance float64, at time.Time) []byte {
+	event := strings.Replace(string(tc.walletEvent(walletBalance)), `"m":"ORDER"`, `"m":"`+reason+`"`, 1)
+	event = strings.ReplaceAll(event, "1791300000000", strconv.FormatInt(at.UnixMilli(), 10))
+	event = strings.ReplaceAll(event, "1791300000001", strconv.FormatInt(at.Add(time.Millisecond).UnixMilli(), 10))
+	return []byte(event)
+}
+
 func TestKeepStreamedBalances(t *testing.T) {
 	t.Parallel()
 	// Transactions can share a millisecond, so a snapshot showing a currency at its latest event's time may predate the
@@ -8771,6 +8875,129 @@ func TestKeepStreamedBalances(t *testing.T) {
 			}
 		})
 	}
+	t.Run("funding fee snapshot", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		orderTime := base.Add(-3 * time.Second)
+		older := base.Add(-2 * time.Second)
+		snapshotTime := base.Add(-time.Second)
+		fundingTime := base
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				rest := accounts.Balance{Total: tc.restTotal, Hold: tc.restTotal - tc.restFree, Free: tc.restFree}
+				setup := func(t *testing.T) *Exchange {
+					t.Helper()
+					ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
+						assert.Fail(t, "no REST request should be made")
+					})
+					require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "ORDER", tc.restTotal-1, orderTime)), "the non-funding event must be processed")
+					require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, fundingTime)), "the funding event must be processed")
+					return ex
+				}
+				keep := func(ex *Exchange, snapshot accounts.Balance, at time.Time, eventsBefore uint64) (*accounts.SubAccount, map[*currency.Item]time.Time, error) {
+					t.Helper()
+					subAccount := accounts.NewSubAccount(tc.a, "")
+					subAccount.Balances.Set(tc.code, snapshot)
+					updated := map[*currency.Item]time.Time{tc.code.Item: at}
+					var behind error
+					require.NoError(t, ex.withBalanceStore(func() error {
+						behind = ex.keepStreamedBalances(t.Context(), tc.a, subAccount, updated, time.Time{}, eventsBefore)
+						return nil
+					}), "withBalanceStore must not error")
+					return subAccount, updated, behind
+				}
+				t.Run("accepts the stored wallet total and records the funding time", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					subAccount, updated, err := keep(ex, rest, snapshotTime, ex.balanceEventsRecorded())
+					require.NoError(t, err, "a snapshot with the stored wallet total updated after the last non-funding event must be accepted")
+					got := subAccount.Balances[tc.code]
+					assert.Equal(t, rest.Total, got.Total, "the snapshot's wallet balance should be stored")
+					assert.Equal(t, rest.Free, got.Free, "the snapshot's available balance should be stored")
+					assert.Equal(t, rest.Hold, got.Hold, "the snapshot's held margin should be stored")
+					assert.Equal(t, fundingTime, updated[tc.code.Item], "the snapshot should take the funding fee's time")
+				})
+				t.Run("refuses another wallet total", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					snapshot := rest
+					snapshot.Total++
+					subAccount, _, err := keep(ex, snapshot, snapshotTime, ex.balanceEventsRecorded())
+					require.ErrorIs(t, err, errBalancesBehindStream, "a snapshot with another wallet total must be refused")
+					assert.Equal(t, storedBalance(t, ex, tc.a, tc.code), subAccount.Balances[tc.code], "the stream's stored balance should stand")
+				})
+				t.Run("refuses a snapshot before a non-funding event followed by a funding fee", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					subAccount, _, err := keep(ex, rest, orderTime.Add(-time.Millisecond), ex.balanceEventsRecorded())
+					require.ErrorIs(t, err, errBalancesBehindStream, "a snapshot predating the non-funding event must be refused even with a matching wallet total")
+					assert.Equal(t, storedBalance(t, ex, tc.a, tc.code), subAccount.Balances[tc.code], "the stream's stored balance should stand")
+				})
+				t.Run("funding event recorded during the request retries", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					eventsBefore := ex.balanceEventsRecorded() - 1
+					_, _, err := keep(ex, rest, snapshotTime, eventsBefore)
+					require.ErrorIs(t, err, errBalancesBehindStream, "a funding fee recorded during the request must still retry")
+					assert.ErrorContains(t, err, "event during request: true", "the error should report the event recorded during the request")
+				})
+				t.Run("older reply keeps the accepted snapshot and the same reply is accepted again", func(t *testing.T) {
+					t.Parallel()
+					ex := setup(t)
+					accept := func(snapshot accounts.Balance, at time.Time) (*accounts.SubAccount, error) {
+						t.Helper()
+						subAccount := accounts.NewSubAccount(tc.a, "")
+						subAccount.Balances.Set(tc.code, snapshot)
+						updated := map[*currency.Item]time.Time{tc.code.Item: at}
+						eventsBefore := ex.balanceEventsRecorded()
+						var behind error
+						storeErr := ex.withBalanceStore(func() error {
+							behind = ex.keepStreamedBalances(t.Context(), tc.a, subAccount, updated, time.Time{}, eventsBefore)
+							if behind != nil {
+								return behind
+							}
+							if err := ex.Accounts.Save(t.Context(), accounts.SubAccounts{subAccount}, true); err != nil {
+								return err
+							}
+							ex.recordBalanceSnapshot(t.Context(), tc.a, time.Time{}, updated)
+							return nil
+						})
+						if behind != nil {
+							return subAccount, behind
+						}
+						return subAccount, storeErr
+					}
+					assertBalance := func(t *testing.T, got, want accounts.Balance, msg string) {
+						t.Helper()
+						assert.Equal(t, want.Total, got.Total, msg+" total")
+						assert.Equal(t, want.Free, got.Free, msg+" free balance")
+						assert.Equal(t, want.Hold, got.Hold, msg+" held margin")
+					}
+					accepted, err := accept(rest, snapshotTime)
+					require.NoError(t, err, "the first snapshot must be accepted")
+					assertBalance(t, accepted.Balances[tc.code], rest, "the first snapshot should be stored")
+					ex.balanceRefresh.mu.Lock()
+					recordedSnapshotTime := ex.balanceRefresh.currencySnapshotTimes[tc.a][tc.code.Item]
+					ex.balanceRefresh.mu.Unlock()
+					assert.Equal(t, fundingTime, recordedSnapshotTime, "the accepted snapshot should record the funding fee's time")
+					olderSnapshot := rest
+					olderSnapshot.Free = 1
+					olderSnapshot.Hold = rest.Total - 1
+					olderAccount, err := accept(olderSnapshot, older)
+					require.ErrorIs(t, err, errBalancesBehindStream, "an older reply must not replace the accepted snapshot")
+					assertBalance(t, olderAccount.Balances[tc.code], rest, "the accepted snapshot should stand")
+					again, err := accept(rest, snapshotTime)
+					require.NoError(t, err, "the same snapshot read again must still be accepted")
+					assertBalance(t, again.Balances[tc.code], rest, "the same snapshot should be stored again")
+				})
+			})
+		}
+	})
 }
 
 func TestOlderPollKeepsRefreshedBalance(t *testing.T) {

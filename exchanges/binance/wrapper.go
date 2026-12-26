@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -776,11 +777,12 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 		subAccts := accounts.SubAccounts{subAccount}
 		err = e.withBalanceStore(func() error {
 			if assetType != asset.Spot {
+				reportedTimes := maps.Clone(updated)
 				behind = e.keepStreamedBalances(attemptCtx, assetType, subAccount, updated, asOf, eventsBefore)
 				if err := e.Accounts.Save(attemptCtx, subAccts, true); err != nil {
 					return err
 				}
-				e.recordBalanceSnapshot(attemptCtx, assetType, asOf, updated)
+				e.recordBalanceSnapshotTimes(attemptCtx, assetType, asOf, updated, reportedTimes)
 				return nil
 			}
 			ordered := e.keepStreamedSpotBalances(attemptCtx, subAccount, asOf, eventsBefore)
