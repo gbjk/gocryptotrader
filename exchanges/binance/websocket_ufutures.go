@@ -2092,10 +2092,12 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 			if err == nil {
 				if eventNumbers[item] > eventsBefore {
 					subAccount.Balances.Set(c, stored)
+					delete(updated, item)
 					continue
 				}
 				if ok && stored.Total != subAccount.Balances[c].Total {
 					subAccount.Balances.Set(c, stored)
+					delete(updated, item)
 					continue
 				}
 			}
@@ -2111,8 +2113,10 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		}
 		if stored, err := e.Accounts.GetBalance("", creds, a, c); err == nil {
 			subAccount.Balances.Set(c, stored)
+			delete(updated, item)
 		} else if errors.Is(err, accounts.ErrNoBalances) {
 			delete(subAccount.Balances, c)
+			delete(updated, item)
 		}
 	}
 	return behind

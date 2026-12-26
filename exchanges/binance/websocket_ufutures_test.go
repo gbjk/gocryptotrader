@@ -7569,6 +7569,44 @@ func TestUpdateAccountBalancesKeepsLaterStreamedBalance(t *testing.T) {
 			})
 		}
 	})
+	t.Run("accepts a matching snapshot with an earlier time after refusing one", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				var refused atomic.Bool
+				refused.Store(true)
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					reply := balanceReply(tc, tc.restTotal+50, 50, base.Add(-500*time.Millisecond).UnixMilli())
+					if !refused.Load() {
+						reply = balanceReply(tc, tc.restTotal, tc.restFree, base.Add(-time.Second).UnixMilli())
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = time.Millisecond
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "ORDER", tc.restTotal-1, base.Add(-3*time.Second))), "the non-funding event must be processed")
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, base)), "the funding event must be processed")
+				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.ErrorIs(t, err, errBalancesBehindStream, "the snapshot with another wallet total must be refused")
+				refused.Store(false)
+				_, err = ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "the matching snapshot with an earlier update time must be accepted")
+				got := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, tc.restTotal, got.Total, "UpdateAccountBalances should keep the wallet balance the stream reported")
+				assert.InDelta(t, tc.restFree, got.Free, 1e-9, "UpdateAccountBalances should store the available balance REST reports")
+				assert.InDelta(t, tc.restTotal-tc.restFree, got.Hold, 1e-9, "UpdateAccountBalances should store the margin REST reports held")
+			})
+		}
+	})
 }
 
 func TestBalanceStoresHoldTheStoreLock(t *testing.T) {
