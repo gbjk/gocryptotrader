@@ -1570,7 +1570,10 @@ func (e *Exchange) processFuturesAccountUpdate(ctx context.Context, data []byte,
 	if len(resp.UpdateData.Balances) > 0 {
 		codes := make([]currency.Code, len(resp.UpdateData.Balances))
 		for i := range resp.UpdateData.Balances {
-			codes[i] = resp.UpdateData.Balances[i].Asset
+			b := &resp.UpdateData.Balances[i]
+			codes[i] = b.Asset
+			log.Debugf(log.WebsocketMgr, "%s %s account update: %s %s wallet balance %v at %s, sent at %s", e.Name, a, resp.UpdateData.EventReasonType, b.Asset, b.WalletBalance.Float64(),
+				resp.TransactionTime.Time().UTC().Format(balanceTimeFormat), resp.EventTime.Time().UTC().Format(balanceTimeFormat))
 		}
 		subAccount := accounts.NewSubAccount(a, "")
 		var relayErr error
