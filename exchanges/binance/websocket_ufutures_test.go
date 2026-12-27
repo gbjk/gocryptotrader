@@ -6632,6 +6632,33 @@ func TestRefreshAvailableBalances(t *testing.T) {
 			})
 		}
 	})
+	t.Run("refuses a snapshot without an update time when only a funding fee was recorded", func(t *testing.T) {
+		t.Parallel()
+		base := time.UnixMilli(1791300000000)
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			if tc.a == asset.Options {
+				continue
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					_, err := w.Write([]byte(balanceReply(tc, tc.restTotal, tc.restFree, 0)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, tc.processedBy(ex)(t.Context(), futuresBalanceEventAt(tc, "FUNDING_FEE", tc.restTotal, base)), "the funding event must be processed")
+				lagging, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+				require.NoError(t, err, "refreshAvailableBalances must not error")
+				assert.True(t, lagging, "a snapshot without an update time should report that REST is lagging")
+				got := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, tc.restTotal, got.Total, "the refresh should keep the wallet balance the stream reported")
+				assert.InDelta(t, tc.restTotal, got.Free, 1e-9, "a snapshot without an update time should not replace the available balance")
+			})
+		}
+	})
 	t.Run("other account", func(t *testing.T) {
 		t.Parallel()
 		// The event and snapshot times are the configured account's, so another account's refresh stores what REST reports

@@ -1922,12 +1922,14 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 // refreshAvailableBalances stores the available balances and margin held that REST reports for an asset, for each
 // currency nothing has stored since the request: a balance an event or a REST poll stored after it is newer. The user
 // data stream reports each wallet balance as it changes, so a currency REST reports as last updated before the latest
-// event to report it, or without an update time, is skipped as predating that event, and REST's available balance is
-// only stored beside the wallet balance REST reports with it: a snapshot that disagrees predates an event, or an event
-// still on its way will start another refresh. A currency without a balance takes REST's. It reports whether a currency
-// the stream reported was skipped as predating its event or for disagreeing, so that REST is asked again. The snapshot
-// is accepted, and the balances stored from it relayed, under the balance store lock, so that relays keep the order of
-// the stores. The balances are stored for the credentials the refresh starts with, which sign its request
+// event to report it, or without an update time, is skipped as predating that event; when the latest event to report it
+// is a funding fee, a snapshot with an update time whose wallet total matches the stored one is skipped only when it
+// predates the currency's latest event that was not a funding fee. REST's available balance is only stored beside the
+// wallet balance REST reports with it: a snapshot that disagrees predates an event, or an event still on its way will
+// start another refresh. A currency without a balance takes REST's. It reports whether a currency the stream reported was
+// skipped as predating its event or for disagreeing, so that REST is asked again. The snapshot is accepted, and the
+// balances stored from it relayed, under the balance store lock, so that relays keep the order of the stores. The
+// balances are stored for the credentials the refresh starts with, which sign its request
 func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (lagging bool, err error) {
 	// Without usable credentials ctx is kept, for accountBalances to refuse the asset or report the credentials
 	ctx, _, _ = e.pinCredentials(ctx)
